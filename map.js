@@ -17,32 +17,6 @@ const GEO = (() => {
   return { STEP, hyp, bearing, length, move, sample, smooth, gain };
 })();
 
-// Rutas a pie por calles y senderos reales (BRouter, datos de OpenStreetMap)
-const ROUTER = (() => {
-  async function path(P, signal) {
-    const r = await fetch(`https://brouter.de/brouter?lonlats=${P.map(p => `${p[0].toFixed(5)},${p[1].toFixed(5)}`).join('|')}&profile=hiking-mountain&alternativeidx=0&format=geojson`, { signal: signal || AbortSignal.timeout(20000) });
-    if (!r.ok) throw new Error('ruta'); const f = (await r.json()).features[0], c = f.geometry.coordinates.map(p => [+p[0].toFixed(6), +p[1].toFixed(6), p[2] ?? null]);
-    return { pts: c, dist: +f.properties['track-length'], gain: Math.max(0, +f.properties['filtered ascend'] || 0) };
-  }
-  const repeat = P => { const T = GEO.sample(P, 25), seen = new Map(); let n = 0; T.forEach((p, i) => { const k = `${Math.round(p[0] * 4000)},${Math.round(p[1] * 4000)}`; if (seen.has(k) && i - seen.get(k) > 6) n++; else seen.set(k, i); }); return n / T.length; };
-  const side = d => ['al norte', 'al noreste', 'al este', 'al sureste', 'al sur', 'al suroeste', 'al oeste', 'al noroeste'][Math.round(d / 45) % 8];
-  // Vuelta circular que sale y termina en `from`: ajusta el radio hasta acercarse a la distancia pedida
-  async function loop(from, meters, deg) {
-    let r = meters / (2 * Math.PI) * .8, best = null;
-    for (let i = 0; i < 4; i++) {
-      const c = GEO.move(from, deg, r), via = [120, 240].map(a => GEO.move(c, deg + 180 + a, r)); let x; try { x = await path([from, ...via, from]); } catch (e) { if (i) break; throw e; }
-      const off = Math.abs(x.dist - meters) / meters; if (!best || off < best.off) best = { ...x, off, dup: repeat(x.pts) }; if (off < .06) break; r *= Math.min(1.6, Math.max(.55, meters / x.dist));
-    }
-    return best && { ...best, name: `Vuelta ${side(deg)}`, about: 'Propuesta por calles y senderos cerca de ti' };
-  }
-  async function around(from, meters, seed = Math.random() * 360) {
-    const out = [], res = await Promise.allSettled([0, 120, 240].map(a => loop(from, meters, (seed + a) % 360)));
-    for (const x of res) if (x.value && x.value.off < .3) out.push(x.value); if (!out.length) throw new Error('ruta');
-    return out.sort((a, b) => a.off + a.dup - b.off - b.dup);
-  }
-  return { path, around };
-})();
-
 const MAP = (() => {
   const M = 20037508.34, css = v => getComputedStyle(document.body).getPropertyValue(v).trim();
   const dark = () => { const t = document.documentElement.dataset.theme; return t ? t === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches; };
@@ -111,22 +85,23 @@ const MAP = (() => {
       else body += `<path class="tr${o.draw ? ' draw' : ''}" pathLength="1" d="${path(P, f)}"/>`;
       if (o.pins !== false) body += dot(P.at(-1), 'pin', .017, '#111') + dot(P[0], 'pin', .017, '#1c8a3c');
     }
-    return `<svg class="map" viewBox="${[-f.w / 2, -f.h / 2, f.w, f.h].map(x => x.toFixed(1)).join(' ')}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${o.label || 'Mapa del recorrido'}">${href ? `<image href="${href}" x="${(-f.w / 2).toFixed(1)}" y="${(-f.h / 2).toFixed(1)}" width="${f.w.toFixed(1)}" height="${f.h.toFixed(1)}" preserveAspectRatio="none"/>` : ''}${(o.ghosts || []).map(g => `<path class="ghost" d="${path(g, f)}"/>`).join('')}${body}${(o.dots || []).map(x => dot(...x)).join('')}</svg>`;
+    return `<svg class="map" viewBox="${[-f.w / 2, -f.h / 2, f.w, f.h].map(x => x.toFixed(1)).join(' ')}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${o.label || 'Mapa del recorrido'}">${href ? `<image href="${href}" x="${(-f.w / 2).toFixed(1)}" y="${(-f.h / 2).toFixed(1)}" width="${f.w.toFixed(1)}" height="${f.h.toFixed(1)}" preserveAspectRatio="none"/>` : ''}${(o.ghosts || []).map(g => `<path class="ghost" d="${path(g, f)}"/>`).join('')}${body}${(o.danger || []).map(g => `<path class="risk" d="${path(g, f)}"/>`).join('')}${(o.dots || []).map(x => dot(...x)).join('')}</svg>`;
   }
   const here = p => [[p, 'me0', .045], [p, 'me', .02]];
 
   /* Mapa vivo: seguir la carrera o dibujar una ruta */
   async function live(el, o) {
-    const gl = await load(), m = new gl.Map({ container: el, style: style(dark()), center: o.center, zoom: o.zoom || 16, pitch: o.pitch || 0, bearing: o.bearing || 0, attributionControl: false, dragRotate: false, pitchWithRotate: false }); let ok = false; const wait = {};
+    const gl = await load(), m = new gl.Map({ container: el, style: style(dark()), center: o.center, zoom: o.zoom || 16, pitch: o.pitch || 0, bearing: o.bearing || 0, attributionControl: false, dragRotate: false, pitchWithRotate: false }); let ok = false, risks = null; const wait = {};
+    const warn = (l, x) => { risks = [l, x]; if (!ok) return; m.getSource('risk').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: l.map(g => g.map(p => [p[0], p[1]])) } }); m.getSource('cross').setData({ type: 'FeatureCollection', features: x.map(c => ({ type: 'Feature', properties: { c: c.st === 'sin' ? '#e0333c' : '#f0a500' }, geometry: { type: 'Point', coordinates: c.p } })) }); };
     const put = (id, P) => { wait[id] = P; if (ok) m.getSource(id).setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: P.length > 1 ? P.map(p => [p[0], p[1]]) : [] } }); };
     m.on('load', () => {
       const empty = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [] } }, add = (id, s, col, w, op = 1) => m.addLayer({ id, type: 'line', source: s, layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': col, 'line-width': w, 'line-opacity': op } });
-      m.addSource('plan', { type: 'geojson', data: empty }); m.addSource('trail', { type: 'geojson', data: empty });
-      add('plan', 'plan', dark() ? '#86a9e6' : '#4b6fae', 6, .55); add('t0', 'trail', dark() ? '#0b0b0c' : '#fff', 10); add('t1', 'trail', '#fb4d0c', 6); ok = true; for (const k in wait) put(k, wait[k]);
+      m.addSource('plan', { type: 'geojson', data: empty }); m.addSource('risk', { type: 'geojson', data: empty }); m.addSource('cross', { type: 'geojson', data: empty }); m.addSource('trail', { type: 'geojson', data: empty });
+      add('plan', 'plan', dark() ? '#86a9e6' : '#4b6fae', 6, .55); add('risk', 'risk', '#e0333c', 7, .9); add('t0', 'trail', dark() ? '#0b0b0c' : '#fff', 10); add('t1', 'trail', '#fb4d0c', 6); m.addLayer({ id: 'cross', type: 'circle', source: 'cross', paint: { 'circle-radius': 7, 'circle-color': ['get', 'c'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } }); ok = true; for (const k in wait) put(k, wait[k]); if (risks) warn(...risks);
     });
     const el2 = document.createElement('div'); el2.className = 'gldot'; el2.innerHTML = '<svg viewBox="-18 -18 36 36"><circle class="me0" r="17"/><path class="arrow" d="M0-11 8 9 0 5-8 9z"/></svg>'; const mark = new gl.Marker({ element: el2, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(o.center).addTo(m);
     const M2 = new Map(); let free = 0; m.on('dragstart', () => { free = Date.now() + 9000; }); if (o.tap) m.on('click', e => o.tap([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]));
-    return { map: m, put, follow(p, h, north, fast) { mark.setLngLat(p).setRotation(h); if (Date.now() < free) return; m.easeTo({ center: p, bearing: north ? 0 : h, duration: fast ? 0 : 950, easing: t => t }); },
+    return { map: m, put, warn, follow(p, h, north, fast) { mark.setLngLat(p).setRotation(h); if (Date.now() < free) return; m.easeTo({ center: p, bearing: north ? 0 : h, duration: fast ? 0 : 950, easing: t => t }); },
       mates(l) { for (const [k, x] of M2) if (!l.some(q => q.id === k)) { x.remove(); M2.delete(k); } for (const q of l) { let x = M2.get(q.id); if (!x) { const d = document.createElement('div'); d.className = 'matedot'; d.textContent = (q.name || '?').trim()[0].toUpperCase(); d.style.background = /^#[0-9a-f]{6}$/i.test(q.color) ? q.color : '#2f8fff'; x = new gl.Marker({ element: d }).setLngLat(q.p).addTo(m); M2.set(q.id, x); } x.setLngLat(q.p); } },
       end() { m.remove(); } };
   }

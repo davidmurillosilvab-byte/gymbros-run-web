@@ -26,7 +26,7 @@ const buzz = p => PHONE.buzz(p);
 
 /* ───────── Estado y guardado en este dispositivo ───────── */
 const STORE = 'gymbros-run-1';
-const blank = () => ({ prof: null, runs: [], routes: [], fav: [], notes: {}, joined: ['km50'], pos: null, shoes: [{ id: 's1', name: 'Mis tenis', base: 0, max: 700 }], set: { voice: true, auto: true, north: false } });
+const blank = () => ({ prof: null, runs: [], routes: [], fav: [], notes: {}, joined: ['km50'], pos: null, shoes: [{ id: 's1', name: 'Mis tenis', base: 0, max: 700 }], set: { voice: true, vox: 'dora', auto: true, north: false } });
 const S = { tab: 'inicio', sheets: [], ob: null, live: null, period: 'semana', board: 'km', len: 5, db: blank(), gps: null, near: '' };
 const read = t => { const d = JSON.parse(t); if (!d?.set) return false; S.db = { ...blank(), ...d, set: { ...blank().set, ...d.set } }; return true; };
 let cache = null;
@@ -191,6 +191,31 @@ async function mateLoop() {
 const stopSharing = () => { if (SOC()) CLOUD.del('live/' + SOC().uid).catch(() => { }); };
 setInterval(() => { if (document.hidden || S.live || !SOC()) return; const w = top()?.t === 'watch'; if (S.tab === 'grupo' || w || Date.now() - (sync.t || 0) > 60000) { if (Date.now() - (sync.t || 0) > (w ? 6000 : 15000)) { sync.t = Date.now(); sync(); } } }, 2000);
 
+/* ───────── Seguridad de las rutas ───────── */
+const chip = r => { const s = r.safe; if (!s) return `<span class="safe wait"><i></i>${r.safeErr ? 'Seguridad sin revisar' : 'Revisando seguridad'}</span>`; const [c, t] = SAFE.level(r), n = s.xs.filter(x => x.st === 'sin').length; return `<span class="safe ${c}"><i></i>${t} · ${s.por ? `${nf(s.por)} m por avenida` : s.jun ? `${nf(s.jun)} m junto a avenida` : n ? `${n} ${n === 1 ? 'cruce' : 'cruces'} sin paso marcado` : 'sin avenidas'}</span>`; };
+const CROSS = { semaforo: ['good', 'Con semáforo'], cebra: ['mid', 'Paso peatonal sin semáforo'], sin: ['low', 'Sin paso peatonal marcado'], puente: ['good', 'Por puente o túnel'] };
+const ten = r => { if (!r.S10) Object.defineProperty(r, 'S10', { value: GEO.sample(r.pts, 10) }); return r.S10; };
+const danger = r => (r.safe?.av || []).map(a => ten(r).slice(a.at / 10, (a.at + a.m) / 10 + 1)).filter(p => p.length > 1);
+const xdots = r => (r.safe?.xs || []).filter(x => x.st !== 'puente').map(x => [x.p, 'pin', .012, { semaforo: '#f0a500', cebra: '#f0a500', sin: '#e0333c' }[x.st]]);
+const checking = new Set();
+async function inspect(r) { // completa el análisis detallado, una ruta a la vez
+  if (r.safe || checking.has(r.id)) return; checking.add(r.id); if (top()?.t === 'route') render();
+  try { r.safe = await SAFE.check(r.pts); save(); } catch { r.safeErr = true; } checking.delete(r.id); if (!S.live) render();
+}
+async function inspectAll(l) { for (const r of l) { if (S.live) return; await inspect(r); } }
+function safetyCard(r) {
+  const s = r.safe, mix = r.mix, tot = mix ? mix.reduce((a, b) => a + b, 0) || 1 : 1, [c, t] = SAFE.level(r), names = ['Senderos y aceras', 'Calles tranquilas', 'Calles con tráfico', 'Avenidas', 'Vías rápidas'], cols = ['#18a874', '#7bc67e', '#f0a500', '#e0333c', '#7d1128'];
+  const bar = mix ? `<div class="mixbar">${mix.map((m, i) => m / tot > .004 ? `<i style="width:${m / tot * 100}%;background:${cols[i]}"></i>` : '').join('')}</div><div class="mixleg">${mix.map((m, i) => m / tot > .004 ? `<small><i style="background:${cols[i]}"></i>${names[i]} ${Math.max(1, Math.round(m / tot * 100))} %</small>` : '').join('')}</div>` : '';
+  if (!s) return `<section class="card col"><div class="hd" style="margin:0"><h3>Seguridad</h3></div>${bar}<p class="s" role="status">${checking.has(r.id) ? 'Revisando avenidas, cruces e iluminación…' : 'No se pudo revisar el detalle. Necesita internet.'}</p>${checking.has(r.id) ? '' : `<button class="btn w" data-a="inspect" data-v="${r.id}">Revisar ahora</button>`}</section>`;
+  const by = {}; for (const a of s.av) { const k = a.n + a.por; (by[k] ||= { ...a, m: 0 }).m += a.m; by[k].nowalk ||= a.nowalk; } const av = Object.values(by).sort((a, b) => b.por - a.por || b.m - a.m), h = new Date().getHours(), dark = h >= 18 || h < 6;
+  return `<section class="card col"><div class="hd" style="margin:0"><h3>Seguridad</h3><span class="safe ${c}"><i></i>${t}</span></div>${bar}
+    <div class="rows">${av.length ? av.map(a => `<div><span class="tile" style="--c:${a.por ? '#e0333c' : '#f0a500'}">${icon('alert')}</span><span class="g"><span>${a.por ? 'Vas por' : 'Vas junto a'} ${esc(a.n)}</span><small>${nf(a.m)} m${a.fast ? ' · vía rápida' : ''}${a.por ? a.nowalk ? ' · sin acera registrada' : ' · con acera' : ' · por acera o sendero'}</small></span></div>`).join('') : `<div><span class="tile" style="--c:#18a874">${icon('shield')}</span><span class="g"><span>No pasa por avenidas</span><small>Ni por autopistas</small></span></div>`}
+    ${s.xs.map(x => `<div><span class="tile" style="--c:${{ good: '#18a874', mid: '#f0a500', low: '#e0333c' }[CROSS[x.st][0]]}">${icon('cross')}</span><span class="g"><span>Cruzas ${esc(x.n)}</span><small>${CROSS[x.st][1]} · en el km ${km(x.at, 1)}</small></span></div>`).join('')}
+    <div><span class="tile" style="--c:#7a7aff">${icon('light')}</span><span class="g"><span>${s.lit.yes >= 70 ? 'Bien iluminada' : s.lit.yes + s.lit.no < 25 ? 'Iluminación sin datos' : `Iluminada en un ${s.lit.yes} %`}</span><small>${dark && s.lit.yes < 70 ? 'Ya es de noche: ve acompañado y con luz' : s.lit.no >= 10 ? `Un ${s.lit.no} % figura sin luz` : 'Según el mapa'}</small></span></div></div>
+    <p class="s">Sale de OpenStreetMap, que puede estar incompleto o desactualizado. No incluye delincuencia ni obras. Si un cruce no te convence, no lo hagas.</p></section>`;
+}
+const talk = (keys, text) => { if (S.db.set.voice) VOICE.say(keys, text); };
+
 /* ───────── Secciones ───────── */
 const VIEWS = {
   inicio() {
@@ -207,12 +232,14 @@ const VIEWS = {
   rutas() {
     const l = near(), sel = l.find(r => r.id === S.sel) || l[0], pos = S.db.pos, busy = S.near === 'load';
     const f = sel ? MAP.frame(sel.T, 1.15, .27) : pos ? MAP.frame([pos], 1.15, .4, 900) : null; if (sel) f.cy += f.h * .1;
-    return header('Rutas', 'Salen y vuelven a donde estás') + `<div class="grid"><div class="col"><section class="bigmap">${f ? MAP.svg(sel ? sel.T : [pos], { frame: f, draw: 1, ghosts: l.filter(r => r !== sel).slice(0, 6).map(r => r.T), dots: MAP.here(sel ? sel.pts[0] : pos), pins: false }) : `<div class="nomap">${icon('compass')}<b>Encuentra dónde correr</b><small>Elige cuántos kilómetros quieres y toca Proponer rutas. Te pediremos la ubicación.</small></div>`}
+    const row = r => `<button data-k="${r.id}" data-a="pickRoute" data-v="${r.id}" class="${r === sel ? 'sel' : ''}" aria-pressed="${r === sel}"><span class="mini">${MAP.svg(r.T, { ratio: 1, pins: false, px: 180 })}</span><span class="g"><span>${esc(r.name)}</span><small>${km(r.dist, 1)} km · ${hilly(r)}</small>${chip(r)}</span><span class="v num">${clock(r.dist / 1000 * myPace())}</span></button>`;
+    const by = (a, b) => (b.safe?.score ?? 100 - ROUTER.bad(b) * 160) - (a.safe?.score ?? 100 - ROUTER.bad(a) * 160), G = [['Guardadas', l.filter(r => S.db.fav.includes(r.id))], ['Parques y rutas publicadas', l.filter(r => (r.park || r.signed) && !S.db.fav.includes(r.id)).sort(by)], ['Propuestas para ti', l.filter(r => !r.park && !r.signed && !S.db.fav.includes(r.id)).sort(by)]].filter(g => g[1].length);
+    return header('Rutas', 'Salen y vuelven a donde estás') + `<div class="grid"><div class="col"><section class="bigmap">${f ? MAP.svg(sel ? sel.T : [pos], { frame: f, draw: 1, ghosts: l.filter(r => r !== sel).slice(0, 6).map(r => r.T), danger: sel ? danger(sel) : [], dots: [...(sel ? xdots(sel) : []), ...MAP.here(sel ? sel.pts[0] : pos)], pins: false }) : `<div class="nomap">${icon('compass')}<b>Encuentra dónde correr</b><small>Elige cuántos kilómetros quieres y toca Buscar rutas. Te pediremos la ubicación.</small></div>`}
       ${sel ? `<button class="glass over" data-a="route" data-v="${sel.id}"><span class="g"><b>${esc(sel.name)}</b><small>${km(sel.dist, 1)} km · ${nf(sel.gain)} m de subida</small></span>${icon('right')}</button>` : ''}</section>${f ? '<small class="osm">Mapa: OpenFreeMap © OpenMapTiles, datos de © OpenStreetMap</small>' : ''}</div>
     <div class="col"><div class="scroll chips">${[2, 3, 5, 8, 10, 15, 21].map(k => `<button class="chip${S.len === k ? ' on' : ''}" aria-pressed="${S.len === k}" data-a="len" data-v="${k}">${k} km</button>`).join('')}</div>
-    <div class="btns"><button class="btn p" data-a="gen" ${busy ? 'disabled' : ''}>${icon('spark')}${busy ? 'Buscando' : 'Proponer rutas'}</button><button class="btn" style="background:var(--card)" data-a="maker">${icon('pen')}Dibujar</button></div>${busy ? `<p class="s" role="status">${esc(S.nearMsg)}</p>` : ''}
-    ${l.length ? `<section class="card"><div class="rows">${l.map(r => `<button data-k="${r.id}" data-a="pickRoute" data-v="${r.id}" class="${r === sel ? 'sel' : ''}" aria-pressed="${r === sel}"><span class="mini">${MAP.svg(r.T, { ratio: 1, pins: false, px: 180 })}</span><span class="g"><span>${esc(r.name)}</span><small>${km(r.dist, 1)} km · ${hilly(r)}${S.db.fav.includes(r.id) ? ' · Guardada' : ''}</small></span><span class="v num">${clock(r.dist / 1000 * myPace())}</span></button>`).join('')}</div></section>` : ''}
-    <p class="s" style="padding:0 6px">El mapa no sabe qué calles son seguras o están iluminadas. Revisa la ruta antes de salir. Para calcularla se envía el punto de partida a BRouter, un servicio público.</p></div></div>`;
+    <div class="btns"><button class="btn p" data-a="gen" ${busy ? 'disabled' : ''}>${icon('spark')}${busy ? 'Buscando' : 'Buscar rutas'}</button><button class="btn" style="background:var(--card)" data-a="maker">${icon('pen')}Dibujar</button></div>${busy ? `<p class="s" role="status">${esc(S.nearMsg)}</p>` : ''}
+    ${G.map(([n, x]) => `<section class="card" data-k="g${n}"><div class="hd"><h2>${n}</h2><small>${x.length}</small></div><div class="rows">${x.map(row).join('')}</div></section>`).join('')}
+    <p class="s" style="padding:0 6px">Primero van las que menos pisan avenidas. Para buscarlas se envía el punto de partida a BRouter y a Overpass, dos servicios públicos.</p></div></div>`;
   },
   progreso() {
     const pr = S.period, now = new Date(), l = mine(); let bars, cur, prev, name, was;
@@ -263,7 +290,7 @@ const SHEETS = {
     ${S.gpsErr ? `<section class="card col"><b>${S.gpsErr === 'denied' ? 'Gymbros Run necesita tu ubicación' : 'No llega la señal'}</b><p class="s">${S.gpsErr === 'denied' ? 'Permite la ubicación precisa en los ajustes del celular para medir tus carreras.' : 'Sal a un lugar abierto y espera unos segundos.'}</p><button class="btn w" data-a="gpsFix">${S.gpsErr === 'denied' && PHONE.native ? 'Abrir ajustes' : 'Intentar de nuevo'}</button></section>` : ''}
     ${seg('mode', s.mode, MODES)}
     ${s.mode === 'dist' ? `<div class="card center"><b class="num big">${nf(s.km, 1)}</b><small>kilómetros · unos ${clock(s.km * myPace())}</small>${slider('km', s.km, 1, 30, .5, 'Kilómetros')}</div>` : s.mode === 'time' ? `<div class="card center"><b class="num big">${s.min}</b><small>minutos · unos ${nf(s.min * 60 / myPace(), 1)} km</small>${slider('min', s.min, 5, 180, 5, 'Minutos')}</div>` : s.mode === 'int' ? `<div class="card">${[['reps', 'Repeticiones', 2, 15, ''], ['on', 'Rápido', 1, 10, ' min'], ['off', 'Suave', 1, 5, ' min']].map(([m, n, a, b, u]) => `<div class="step"><span>${n}</span><button class="round" data-a="inc" data-m="${m}" data-v="-1" data-lo="${a}" data-hi="${b}" aria-label="Menos">${icon('minus')}</button><b class="num">${s[m]}${u}</b><button class="round" data-a="inc" data-m="${m}" data-v="1" data-lo="${a}" data-hi="${b}" aria-label="Más">${icon('plus')}</button></div>`).join('')}<small>En total, ${s.reps * (s.on + s.off)} minutos</small></div>` : ''}
-    <section class="card"><div class="rows"><button data-a="open" data-v="choose"><span class="tile">${icon('route')}</span><span class="g"><span>${r ? esc(r.name) : 'Sin ruta'}</span><small>${r ? far ? `Empieza a ${km(GEO.hyp(S.gps.p, r.pts[0]), 1)} km de aquí` : `${km(r.dist, 1)} km · ${hilly(r)}` : 'Corre por donde quieras'}</small></span>${icon('right')}</button>
+    <section class="card"><div class="rows"><button data-a="open" data-v="choose"><span class="tile">${icon('route')}</span><span class="g"><span>${r ? esc(r.name) : 'Sin ruta'}</span><small>${r ? far ? `Empieza a ${km(GEO.hyp(S.gps.p, r.pts[0]), 1)} km de aquí` : `${km(r.dist, 1)} km · ${hilly(r)}` : 'Corre por donde quieras'}</small>${r ? chip(r) : ''}</span>${icon('right')}</button>
       <div><span class="tile" style="--c:#2f8fff">${icon('voice')}</span><span class="g"><span>Voz en cada kilómetro</span><small>Dice tu tiempo y tu ritmo</small></span>${sw('voice', S.db.set.voice, 'Voz en cada kilómetro')}</div>
       <div><span class="tile" style="--c:#10b3a3">${icon('pause')}</span><span class="g"><span>Pausa automática</span><small>Se detiene en los semáforos</small></span>${sw('auto', S.db.set.auto, 'Pausa automática')}</div></div></section>
     ${pals().length ? `<section class="card col"><h3>Correr con</h3>${mateSeg(s.mates, pals())}<small>${s.mates.length ? `Verás a ${names(s.mates)} en tu mapa y podrán ver tu ubicación hasta que termines.` : 'Elige con quién compartir tu ubicación en esta carrera.'}</small></section>` : ''}
@@ -272,7 +299,8 @@ const SHEETS = {
   choose: { title: () => 'Elegir ruta', body: s => `<section class="card"><div class="rows"><button data-a="setRoute" data-v=""><span class="tile">${icon('compass')}</span><span class="g">Sin ruta</span></button>${routes().map(r => `<button data-k="${r.id}" data-a="setRoute" data-v="${r.id}"><span class="mini">${MAP.svg(r.T, { ratio: 1, pins: false, px: 180 })}</span><span class="g"><span>${esc(r.name)}</span><small>${km(r.dist, 1)} km · ${hilly(r)}</small></span></button>`).join('')}</div>${routes().length ? '' : '<p class="empty">Todavía no tienes rutas. Pide propuestas en la sección Rutas.</p>'}</section>` },
   route: { full: 1, title: s => routeOf(s.id)?.name || 'Ruta', body: s => {
     const r = routeOf(s.id); if (!r) return ''; const l = fullRuns(r.id), gs = [], fav = S.db.fav.includes(r.id);
-    return `<div class="rmap">${MAP.svg(r.T, { ratio: 1.35, draw: 1 })}</div><p class="s">${esc(r.about)}. Sale y vuelve al mismo punto.</p><div class="card">${tri([[km(r.dist, 1), 'km', 'Distancia'], [clock(r.dist / 1000 * myPace()), '', 'A tu ritmo'], [nf(r.gain), 'm', 'Subida']])}</div>
+    return `<div class="rmap">${MAP.svg(r.T, { ratio: 1.35, draw: 1, danger: danger(r), dots: xdots(r) })}</div><p class="s">${esc(r.about)}. Sale y vuelve al mismo punto.</p><div class="card">${tri([[km(r.dist, 1), 'km', 'Distancia'], [clock(r.dist / 1000 * myPace()), '', 'A tu ritmo'], [nf(r.gain), 'm', 'Subida']])}</div>
+    ${safetyCard(r)}
     <section class="card"><div class="hd"><h3>Altura</h3><small>${hilly(r)}</small></div>${hillLine(elevOf(r))}<div class="ax"><small>0 km</small><small>${km(r.dist, 1)} km</small></div></section>
     ${gs.map(g => `<button class="card rowb" data-a="seg" data-v="${g.id}"><span class="tile" style="--c:var(--gold)">${icon('trophy')}</span><span class="g"><b>${g.name}</b><small>Tramo cronometrado de ${nf(g.b - g.a)} m</small></span>${icon('right')}</button>`).join('')}
     ${l.length ? `<section class="card"><h3>Tus tiempos aquí</h3><div class="rows">${l.slice(0, 3).map((x, i) => `<button data-a="act" data-v="${x.id}"><b class="num" style="width:18px">${i + 1}</b><span class="g"><span>${dayName(key(new Date(x.start)))}</span><small>${pace(paceOf(x))} /km</small></span><span class="v num">${clock(x.time)}</span></button>`).join('')}</div></section>` : ''}
@@ -298,8 +326,8 @@ const SHEETS = {
   watch: { full: 1, title: s => `${who(s.id).name} en vivo`, body: s => { const x = liveNow().find(q => q.id === s.id); if (!x) return '<p class="empty">Ya no está compartiendo su ubicación.</p>'; const c = x.p.map(v => Math.round(v * 200) / 200); return `<div class="rmap tall">${MAP.svg([x.p], { frame: MAP.frame([c], 1 / 1.08, .1, 1300), dots: [[x.p, 'me0', .05], [x.p, 'me', .024, who(x.id).color]], label: 'Ubicación en vivo' })}</div><div class="card">${tri([[km(x.dist), 'km', 'Distancia'], [clock(x.time), '', 'Tiempo'], [x.on ? nf(x.v * 3.6, 1) : '0', 'km/h', 'Velocidad']])}</div><button class="btn p w" data-a="runWith" data-v="${x.id}">${icon('run')}Correr con ${esc(who(x.id).name)}</button>`; } },
   shoe: { title: s => s.id ? 'Editar tenis' : 'Agregar tenis', body: s => `${field('Nombre', 'name', s.name, 'maxlength="30" placeholder="Ej. Los rojos"')}<div class="two">${field('Kilómetros que ya tienen', 'base', s.base, 'inputmode="decimal"')}${field('Cambiarlos a los (km)', 'max', s.max, 'inputmode="numeric"')}</div><button class="btn p w" data-a="saveShoe">Guardar</button>${s.id && S.db.shoes.length > 1 ? `<button class="btn red w" data-a="delShoe">${icon('trash')}Eliminar</button>` : ''}` },
   profile: { title: () => 'Perfil', body: s => { const p = P(); s.e ||= { name: p.name, weight: p.weight, goal: p.goal }; return `<div class="card center">${ava(p)}<h2>${esc(p.name)}</h2><small>${nf(mine().length)} carreras · ${km(tot(mine()).dist, 0)} km</small></div><section class="card col">${field('Nombre', 'e.name', s.e.name, 'maxlength="24"')}<div class="two">${field('Peso (kg)', 'e.weight', s.e.weight, 'inputmode="decimal"')}${field('Meta semanal (km)', 'e.goal', s.e.goal, 'inputmode="numeric"')}</div><button class="btn p w" data-a="saveProf">Guardar cambios</button></section>
-    <section class="card"><div class="rows">${[['voice', 'voice', 'Voz en cada kilómetro', '#2f8fff'], ['auto', 'pause', 'Pausa automática', '#10b3a3'], ['north', 'compass', 'Mapa siempre hacia el norte', '#7a7aff']].map(([k, i, n, c]) => `<div><span class="tile" style="--c:${c}">${icon(i)}</span><span class="g">${n}</span>${sw(k, S.db.set[k], n)}</div>`).join('')}<div><span class="tile">${icon('gym')}</span><span class="g"><span>Enviar carreras a Gymbros</span><small>Lo conectamos en la siguiente etapa</small></span></div></div></section>
-    <section class="card col"><small>Tu color</small><div style="display:flex;gap:10px;flex-wrap:wrap">${COLORS.map(c => `<button class="ava" style="--c:${c}" data-a="color" data-v="${c}" aria-label="Color" aria-pressed="${p.color === c}">${p.color === c ? icon('check') : ''}</button>`).join('')}</div></section><button class="btn red w" data-a="wipe">${s.sure ? 'Toca otra vez para borrar todo' : 'Borrar mis datos'}</button><p class="s">${SOC() ? 'Tus carreras se guardan en este celular; tus amigos solo reciben lo que compartes.' : 'Tus carreras se guardan solo en este celular.'} Los mapas se descargan de OpenFreeMap y las rutas se calculan en BRouter: esos servicios reciben la zona que consultas, no tus carreras.</p>`; } }
+    <section class="card"><div class="rows">${[['voice', 'voice', 'Voz en cada kilómetro', '#2f8fff'], ['auto', 'pause', 'Pausa automática', '#10b3a3'], ['north', 'compass', 'Mapa siempre hacia el norte', '#7a7aff']].map(([k, i, n, c]) => `<div><span class="tile" style="--c:${c}">${icon(i)}</span><span class="g">${n}</span>${sw(k, S.db.set[k], n)}</div>`).join('')}<div style="flex-wrap:wrap"><span class="g" style="flex:1 1 100%"><span>Quién te habla</span><small>Voces grabadas en español latino</small></span>${seg('vox', S.db.set.vox, [['dora', 'Dora'], ['alex', 'Álex'], ['sistema', 'Del celular']], 'vox')}<button class="btn w" data-a="voxTry">${icon('play')}Escuchar</button></div><div><span class="tile">${icon('gym')}</span><span class="g"><span>Enviar carreras a Gymbros</span><small>Lo conectamos en la siguiente etapa</small></span></div></div></section>
+    <section class="card col"><small>Tu color</small><div style="display:flex;gap:10px;flex-wrap:wrap">${COLORS.map(c => `<button class="ava" style="--c:${c}" data-a="color" data-v="${c}" aria-label="Color" aria-pressed="${p.color === c}">${p.color === c ? icon('check') : ''}</button>`).join('')}</div></section><button class="btn red w" data-a="wipe">${s.sure ? 'Toca otra vez para borrar todo' : 'Borrar mis datos'}</button><p class="s">${SOC() ? 'Tus carreras se guardan en este celular; tus amigos solo reciben lo que compartes.' : 'Tus carreras se guardan solo en este celular.'} Los mapas se descargan de OpenFreeMap y las rutas y su seguridad se consultan en BRouter y Overpass: esos servicios reciben la zona que consultas, no tus carreras.</p>`; } }
 };
 
 /* ───────── Carrera en vivo ───────── */
@@ -314,24 +342,40 @@ function awake(on) { if (on) navigator.wakeLock?.request('screen').then(w => { w
 async function begin(s) {
   const g = S.gps; if (!g) return;
   S.live = { ...METER.fresh(), id: uid(), start: Date.now(), state: 'count', count: 3, route: s.route || '', mode: s.mode, goal: s.mode === 'dist' ? s.km * 1000 : s.mode === 'time' ? s.min * 60 : 0, int: s.mode === 'int' ? { reps: s.reps, on: s.on * 60, off: s.off * 60 } : null, mates: SOC() ? s.mates : [], seen: [], view: 'map', laps: [], phase: -1, pos: g.p, gps: 'ok' };
-  S.db.pos = g.p; save(); S.sheets = []; render(); drawLive(); say('Prepárate'); awake(true); await PHONE.askNotify(); startGps(true);
-  const tick = () => { if (!S.live || S.live.state !== 'count') return; if (--S.live.count < 1) { S.live.state = 'run'; S.live.start = Date.now(); say('Vamos'); buzz([60, 60, 160]); run(); } else { buzz(40); setTimeout(tick, 900); } drawLive(); }; setTimeout(tick, 900);
+  S.db.pos = g.p; save(); S.sheets = []; render(); drawLive(); VOICE.unlock(); talk(['prep'], 'Prepárate'); awake(true); await PHONE.askNotify(); startGps(true);
+  const tick = () => { if (!S.live || S.live.state !== 'count') return; if (--S.live.count < 1) { S.live.state = 'run'; S.live.start = Date.now(); talk(['go' + (1 + Math.floor(Math.random() * 3))], 'Vamos'); buzz([60, 60, 160]); run(); } else { buzz(40); setTimeout(tick, 900); } drawLive(); }; setTimeout(tick, 900);
 }
 // El reloj de pantalla es aparte: la medición depende solo del GPS, por eso sigue con el celular bloqueado
 function run() { clearInterval(loop); loop = setInterval(() => { if (!S.live) return clearInterval(loop); cues(); mateLoop(); if (!document.hidden) drawLive(); }, 500); }
 function onFix(f) {
   const L = S.live; if (L.state === 'count') { L.pos = f.p; L.gps = f.acc <= 12 ? 'good' : f.acc <= 35 ? 'ok' : 'bad'; return; } if (L.state === 'pause') { L.pos = f.p; return; }
   const was = L.state, n = L.track.length; METER.fix(L, f, S.db.set.auto); if (L.state !== was) buzz(30);
-  const k = Math.floor(L.dist / 1000); if (k > L.laps.length) { const t = L.time - sum(L.laps, x => x); L.laps.push(t); L.flash = { k, t, u: Date.now() + 6000 }; buzz([40, 50, 40]); say(`Kilómetro ${k}. ${speak(t)}. Tiempo total, ${speak(L.time)}.`); }
-  cues(); mateLoop(); if (L.track.length !== n) keepLive(); if (!document.hidden) drawLive();
+  const k = Math.floor(L.dist / 1000); if (k > L.laps.length) { const t = L.time - sum(L.laps, x => x); L.laps.push(t); L.flash = { k, t, u: Date.now() + 6000 }; buzz([40, 50, 40]); kmTalk(L, k, t); }
+  if (L.mode === 'dist' && L.goal >= 2000 && !L.halfway && L.dist >= L.goal / 2) { L.halfway = true; talk(['half'], 'Ya vas por la mitad.'); }
+  cues(); alerts(L); mateLoop(); if (L.track.length !== n) keepLive(); if (!document.hidden) drawLive();
+}
+// Avisos en ruta: cruces, avenidas y desvíos
+function alerts(L) {
+  const r = L.route && routeOf(L.route); if (!r || !L.pos) return; const now = Date.now(), T = ten(r); L.warn ||= {}; let near = 1e9, at = 0; for (let i = 0; i < T.length; i += 2) { const d = GEO.hyp(T[i], L.pos); if (d < near) { near = d; at = i; } }
+  // En una vuelta, salida y llegada se tocan: solo cuenta lo que toca a esta altura, en el sentido en que voy
+  if (L.rev == null && L.dist > 90) L.rev = at > T.length / 2; const soon = m => L.rev == null ? m < 160 : Math.abs((L.rev ? r.dist - m : m) - L.dist) < 350 + L.dist * .08;
+  if (near > 70) { if (++L.lost === 4 && now - (L.lostAt || 0) > 180000) { L.lostAt = now; L.note = { t: 'Te saliste de la ruta', c: 'mid', u: now + 8000 }; talk(['off'], 'Creo que te saliste de la ruta.'); } return; } L.lost = 0;
+  for (const [i, x] of (r.safe?.xs || []).entries()) {
+    if (x.st === 'puente' || L.warn['x' + i] || !soon(x.at)) continue; const d = GEO.hyp(x.p, L.pos), was = L.warn['d' + i] ?? 1e9; L.warn['d' + i] = d;
+    if (d < 70 && d < was && now - (L.noteAt || 0) > 9000) { L.warn['x' + i] = 1; L.noteAt = now; L.note = { t: `Cruce: ${x.n}. ${CROSS[x.st][1]}`, c: CROSS[x.st][0] === 'good' ? 'mid' : CROSS[x.st][0], u: now + 11000 }; buzz([90, 60, 90]); const k = { semaforo: 'xsem', cebra: 'xceb', sin: 'xsin' }[x.st]; talk([k], { xsem: 'Atención, vas a cruzar una avenida. Espera el semáforo.', xceb: 'Atención, vas a cruzar una avenida por un paso peatonal sin semáforo.', xsin: 'Cuidado. Vas a cruzar una avenida sin paso peatonal marcado.' }[k]); return; }
+  }
+  for (const [i, a] of (r.safe?.av || []).entries()) if (!L.warn['a' + i] && a.m >= 80 && soon(L.rev ? a.at + a.m : a.at) && GEO.hyp(T[Math.min(T.length - 1, Math.round((L.rev ? a.at + a.m : a.at) / 10))], L.pos) < 45 && now - (L.noteAt || 0) > 12000) { L.warn['a' + i] = 1; L.noteAt = now; L.note = { t: `${a.por ? 'Vas por' : 'Junto a'} ${a.n}, ${nf(a.m)} m`, c: a.por ? 'low' : 'mid', u: now + 9000 }; talk(['av'], 'Atención, el siguiente tramo va junto a una avenida. Ve siempre por la acera.'); return; }
+}
+function kmTalk(L, k, t) {
+  const p = L.laps.at(-2), left = L.mode === 'dist' && L.goal ? L.goal - L.dist : 1e9, end = left > 0 && left <= 1010 ? 'last' : p && t < p - 8 ? 'up' : p && t > p + 25 ? 'down' : k % 2 ? 'ani' + (1 + k % 5) : '';
+  talk(['km' + k, ...VOICE.time(t), ...(k > 1 ? ['total', ...VOICE.time(L.time)] : []), ...(end ? [end] : [])], `Kilómetro ${k}. ${speak(t)}. Tiempo total, ${speak(L.time)}.`);
 }
 function cues() {
   const L = S.live, T = METER.clock(L, S.db.set.auto); if (L.state !== 'run') return;
-  if (L.int) { const c = L.int.on + L.int.off, i = Math.floor(T / c), fast = T % c < L.int.on, ph = i >= L.int.reps ? 99 : i * 2 + (fast ? 0 : 1); if (ph > L.phase) { L.phase = ph; buzz(fast ? [120, 60, 120] : 90); say(ph === 99 ? 'Intervalos completos' : fast ? 'Rápido' : 'Suave'); } }
-  if (L.goal && !L.hit && (L.mode === 'dist' ? L.dist : T) >= L.goal) { L.hit = true; buzz([60, 60, 60, 60, 200]); say('Meta cumplida'); toast('Meta cumplida. Puedes seguir o terminar.'); }
+  if (L.int) { const c = L.int.on + L.int.off, i = Math.floor(T / c), fast = T % c < L.int.on, ph = i >= L.int.reps ? 99 : i * 2 + (fast ? 0 : 1); if (ph > L.phase) { L.phase = ph; buzz(fast ? [120, 60, 120] : 90); talk([ph === 99 ? 'intdone' : fast ? 'fast' : 'soft'], ph === 99 ? 'Intervalos completos' : fast ? 'Rápido' : 'Suave'); } }
+  if (L.goal && !L.hit && (L.mode === 'dist' ? L.dist : T) >= L.goal) { L.hit = true; buzz([60, 60, 60, 60, 200]); talk(['goal'], 'Meta cumplida'); toast('Meta cumplida. Puedes seguir o terminar.'); }
 }
 const speak = s => { const m = Math.floor(s / 60), x = Math.round(s % 60); return `${m} ${m === 1 ? 'minuto' : 'minutos'}${x ? ` ${x}` : ''}`; };
-const say = t => { if (S.db.set.voice) PHONE.say(t); };
 const keepLive = () => { try { S.live ? localStorage.setItem(STORE + '-live', JSON.stringify(S.live)) : localStorage.removeItem(STORE + '-live'); } catch { } };
 function ahead(L) { // segundos frente a tu mejor carrera en la misma ruta
   if (!L.route) return null; const b = live.best ??= fullRuns(L.route)[0] || 0, n = Math.floor(L.dist / GEO.STEP); if (!b || n < 5 || n >= b.track.length) return null;
@@ -347,6 +391,7 @@ function drawLive() {
   paint(el, `<div class="lmap" data-keep><div id="gl"></div></div>
   <div class="ltop"><span class="glass pillx ${L.state} ${L.gps}"><i></i>${L.state === 'auto' ? 'Pausa automática' : paused ? 'En pausa' : L.state === 'count' ? 'Prepárate' : L.gps === 'good' ? 'GPS bueno' : L.gps === 'ok' ? 'GPS regular' : 'Buscando GPS'}</span>${L.lock ? '' : `<div class="glass segx"><button class="${L.view === 'map' ? 'on' : ''}" data-a="lview" data-v="map" aria-pressed="${L.view === 'map'}">Mapa</button><button class="${L.view === 'data' ? 'on' : ''}" data-a="lview" data-v="data" aria-pressed="${L.view === 'data'}">Datos</button></div>`}</div>
   ${L.flash && L.flash.u > Date.now() ? `<div class="flash" data-k="fl${L.flash.k}"><small>Kilómetro ${L.flash.k}</small><b class="num">${pace(L.flash.t)}</b></div>` : ''}
+  ${L.note && L.note.u > Date.now() ? `<div class="warnx ${L.note.c}" role="alert">${icon('alert')}<b>${esc(L.note.t)}</b></div>` : ''}
   <div class="panel glass">${ph ? `<div class="phase ${ph.f ? 'fast' : ''}"><b>${ph.f ? 'Rápido' : 'Suave'}</b><span class="num">${clock(ph.left)}</span><small>${ph.i} de ${L.int.reps}</small></div>` : ''}
     <div class="dist"><b class="num">${km(L.dist)}</b><small>kilómetros</small></div><div class="mets">${big(clock(TT), '', 'Tiempo')}${big(pace(avg), '', 'Ritmo medio')}${big(L.state === 'auto' || paused ? '0' : nf(L.v * 3.6, 1), '', 'km/h')}</div>
     <div class="mets more">${big(pace(now), '', 'Ritmo ahora')}${big(pace(lapD > 60 ? lap / (lapD / 1000) : 0), '', `Kilómetro ${L.laps.length + 1}`)}${big(nf(kcalOf(L.dist, P().weight)), '', 'Calorías')}</div>
@@ -355,7 +400,7 @@ function drawLive() {
     ${L.lock ? `<div class="ctl"><button class="hold wide" data-hold="unlock"><span>Mantén para desbloquear</span></button></div>` : paused ? `<div class="ctl"><button class="hold end" data-hold="finish" aria-label="Mantén presionado para terminar">${icon('stop')}<span>Mantén</span></button><button class="mainb" data-a="resume" aria-label="Seguir">${icon('play')}</button></div>` : `<div class="ctl"><button class="sideb" data-a="lockx" aria-label="Bloquear pantalla">${icon('lock')}</button><button class="mainb" data-a="pause" aria-label="Pausar">${icon('pause')}</button><button class="sideb" data-a="voicex" aria-label="Voz" aria-pressed="${S.db.set.voice}">${icon('voice')}</button></div>`}</div>
   ${L.state === 'count' ? `<div class="count" data-k="count"><b class="num" data-k="c${L.count}">${L.count}</b></div>` : ''}`);
   const D = $('#gl'); if (!D || L.view === 'data' || document.hidden) return;
-  if (!live.gl && !live.busy) { live.busy = true; const at = L.pos; MAP.live(D, { center: at, zoom: 16.6, pitch: 45, bearing: S.db.set.north ? 0 : L.h }).then(g => { live.busy = false; if (!S.live) return g.end(); live.gl = g; g.mates((S.live.seen || []).map(x => ({ ...x, ...who(x.id) }))); if (rt) g.put('plan', rt.pts); live.n = -1; drawLive(); }).catch(() => { live.busy = false; live.fail = true; }); }
+  if (!live.gl && !live.busy) { live.busy = true; const at = L.pos; MAP.live(D, { center: at, zoom: 16.6, pitch: 45, bearing: S.db.set.north ? 0 : L.h }).then(g => { live.busy = false; if (!S.live) return g.end(); live.gl = g; g.mates((S.live.seen || []).map(x => ({ ...x, ...who(x.id) }))); if (rt) { g.put('plan', rt.pts); g.warn(danger(rt), (rt.safe?.xs || []).filter(x => x.st !== 'puente')); } live.n = -1; drawLive(); }).catch(() => { live.busy = false; live.fail = true; }); }
   if (live.gl && live.at !== L.pos) { live.at = L.pos; live.gl.follow(L.pos, L.h, S.db.set.north); live.gl.put('trail', [...L.track, L.pos]); }
   else if (live.fail && L.track.length > 1 && live.n !== L.track.length) { live.n = L.track.length; D.innerHTML = MAP.svg([...L.track, L.pos], { ratio: 1, dots: MAP.here(L.pos), pins: false }); }
 }
@@ -377,17 +422,17 @@ const A = {
   sw(v) { S.db.set[v] = !S.db.set[v]; save(); render(); },
   moreRuns() { S.runsN = (S.runsN || 5) + 10; render(); },
   more() { S.more = (S.more || 6) + 6; render(); }, mon(v) { S.mon = Math.min(0, (S.mon || 0) + +v); render(); },
-  len(v) { S.len = +v; render(); }, pickRoute(v) { if (S.sel === v || !S.sel && near()[0].id === v) return open('route', { id: v }); S.sel = v; render(); },
-  route(v) { open('route', { id: v }); }, act(v) { open('act', { id: v }); }, seg(v) { open('seg', { id: v }); },
+  len(v) { S.len = +v; render(); }, pickRoute(v) { if (S.sel === v || !S.sel && near()[0].id === v) return A.route(v); S.sel = v; render(); },
+  route(v) { open('route', { id: v }); inspect(routeOf(v)); }, act(v) { open('act', { id: v }); }, seg(v) { open('seg', { id: v }); },
   dayRun(v) { const r = mine().find(r => key(new Date(r.start)) === v); if (r) open('act', { id: r.id }); },
   talk(v) { open('act', { id: v }); setTimeout(() => { $('#say')?.scrollIntoView({ block: 'center' }); $('#say')?.focus({ preventScroll: true }); }, 520); },
   say() { const s = top(), t = s.say?.trim(); if (!t) return; (S.db.notes[s.id] ||= []).push(t); s.say = ''; const i = $('#say'); if (i) i.value = ''; save(); render(); },
   fav(v) { const f = S.db.fav; S.db.fav = f.includes(v) ? f.filter(x => x !== v) : [v, ...f]; save(); render(); },
   join(v) { const j = S.db.joined; S.db.joined = j.includes(v) ? j.filter(x => x !== v) : [...j, v]; save(); render(); },
   pre() { startGps(); open('pre', preState()); }, plan(v) { startGps(); open('pre', preState(plan()[v].a)); },
-  setRoute(v) { const s = S.sheets.find(x => x.t === 'pre'); s.route = v; close(); }, runRoute(v) { startGps(); swap('pre', preState({ route: v })); },
+  setRoute(v) { const s = S.sheets.find(x => x.t === 'pre'); s.route = v; close(); if (v) inspect(routeOf(v)); }, runRoute(v) { inspect(routeOf(v)); startGps(); swap('pre', preState({ route: v })); },
   start() { begin(top()); }, lview(v) { S.live.view = v; drawLive(); }, lockx() { S.live.lock = true; drawLive(); }, voicex() { S.db.set.voice = !S.db.set.voice; save(); toast(S.db.set.voice ? 'Voz activada' : 'Voz apagada'); drawLive(); },
-  pause() { const L = S.live, T = METER.clock(L, S.db.set.auto); L.acc += T - L.time; L.time = T; L.state = 'pause'; L.v = 0; L.a = null; buzz(30); keepLive(); drawLive(); }, resume() { S.live.state = 'run'; S.live.a = null; S.live.k = null; buzz(30); awake(true); run(); drawLive(); },
+  pause() { const L = S.live, T = METER.clock(L, S.db.set.auto); L.acc += T - L.time; L.time = T; L.state = 'pause'; L.v = 0; L.a = null; buzz(30); talk(['pause'], 'Carrera en pausa.'); keepLive(); drawLive(); }, resume() { S.live.state = 'run'; S.live.a = null; S.live.k = null; buzz(30); talk(['resume'], 'Seguimos.'); awake(true); run(); drawLive(); },
   saveRun() { const s = top(), { r } = s; s.ok = true; const before = DISTS.map(([m]) => record(m).t); r.title = r.title.trim() || 'Carrera'; S.db.runs.push(r); save(); share(r); if (SOC()) for (const u of r.with || []) tag(r, u); const recs = DISTS.filter(([m], i) => best(r, m) < before[i]).map(x => x[1]); buzz([20, 60, 40]); swap('done', { id: r.id, recs, week: tot(mine().filter(x => inWeek(x, monday(key())))).dist }); },
   dropRun() { const s = top(); if (!s.sure) { s.sure = true; return render(); } s.ok = true; close(); toast('Carrera descartada'); },
   doneSee(v) { swap('act', { id: v }); },
@@ -412,14 +457,17 @@ const A = {
   inboxYes(v) { const s = SOC(), x = s.inbox.find(q => q.id === v), r = finish({ id: 'in_' + v, who: 'me', by: x.from, with: x.with, route: '', start: +x.start, title: String(x.title).slice(0, 48), track: unpack(x.track), time: +x.time, dist: +x.dist, effort: 1, shoe: S.db.shoes[0].id, kudos: [], notes: [] }); if (!S.db.runs.some(q => q.id === r.id)) S.db.runs.push(r); A.inboxNo(v); pushMe(); buzz([20, 60, 40]); toast(`${km(r.dist, 1)} km sumados a tu semana`); },
   inboxLink(v) { const x = SOC().inbox.find(q => q.id === v), r = same(x); r.with = [...new Set([...(r.with || []), ...x.with.filter(u => u !== SOC().uid)])]; A.inboxNo(v); toast('Marcada como carrera en grupo'); },
   inboxNo(v) { const s = SOC(); s.inbox = s.inbox.filter(q => q.id !== v); send(`inbox/${s.uid}/in/${v}`, null); render(); },
+  vox(v) { S.db.set.vox = v; save(); render(); VOICE.unlock(); VOICE.load(v).then(() => A.voxTry()); }, voxTry() { VOICE.unlock(); VOICE.say(['demo'], 'Hola. Voy a acompañarte mientras corres. Cuando quieras, empezamos.'); },
+  inspect(v) { const r = routeOf(v); r.safeErr = false; inspect(r); },
   async gen() {
-    if (S.near === 'load') return; S.near = 'load'; S.nearMsg = 'Buscando tu ubicación'; render();
+    if (S.near === 'load') return; S.near = 'load'; S.nearMsg = 'Buscando tu ubicación'; render(); let n = 0;
     try {
-      const f = await PHONE.once(); S.db.pos = f.p; S.nearMsg = `Trazando vueltas de ${S.len} km`; render();
-      const l = (await ROUTER.around(f.p.slice(0, 2), S.len * 1000)).map(r => ({ id: 'g' + uid(), name: r.name, about: r.about, own: true, pts: r.pts, dist: r.dist, gain: r.gain }));
-      S.db.routes = [...l, ...S.db.routes.filter(q => !q.id.startsWith('g') || S.db.fav.includes(q.id) || S.db.runs.some(x => x.route === q.id))]; S.sel = l[0].id; save(); buzz(12); scrollTo({ top: 0, behavior: 'smooth' });
+      const f = await PHONE.once(), at = f.p.slice(0, 2), m = S.len * 1000; S.db.pos = f.p; S.nearMsg = 'Buscando parques, rutas publicadas y vueltas tranquilas. Tarda unos segundos.'; render();
+      S.db.routes = S.db.routes.filter(q => !q.id.startsWith('g') || S.db.fav.includes(q.id) || S.db.runs.some(x => x.route === q.id)); S.sel = null;
+      const add = l => { const have = new Set(near().map(r => r.name)); for (const r of l) { let name = r.name, i = 2; while (have.has(name)) name = `${r.name} ${i++}`; have.add(name); S.db.routes.push({ id: 'g' + uid(), name, about: r.about, own: true, park: r.park, signed: r.signed, pts: r.pts, dist: r.dist, gain: r.gain, mix: r.mix }); n++; } save(); render(); };
+      const R = await Promise.allSettled([ROUTER.published(at, m).then(add), ROUTER.around(at, m).then(add)]); if (!n) throw R[1].reason || new Error('ruta'); buzz(12); scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) { toast(e === 'denied' ? 'Permite la ubicación para buscar rutas' : e === 'error' || e === 'none' ? 'No pude ubicarte. Prueba al aire libre.' : 'No pude calcular rutas ahora. Revisa tu conexión.'); }
-    S.near = ''; render();
+    S.near = ''; render(); if (n) inspectAll(near().filter(r => !r.safe));
   },
   async maker() {
     open('maker', { legs: [], start: null }); const s = top(); let at = S.db.pos;
@@ -428,7 +476,7 @@ const A = {
     try { const g = await MAP.live($('#draw'), { center: s.start, zoom: 14.5, tap: q => addLeg(s, q) }); if (s.out) return g.end(); s.gl = g; } catch { toast('No se pudo cargar el mapa. Revisa tu conexión.'); }
   },
   drawUndo() { const s = top(); s.legs.pop(); showLegs(s); render(); }, drawLoop() { const s = top(); addLeg(s, s.start); },
-  drawSave() { const s = top(), pts = s.legs.flatMap((x, i) => i ? x.pts.slice(1) : x.pts), r = { id: 'r' + uid(), own: true, name: (s.name || '').trim() || 'Mi ruta', about: GEO.hyp(pts[0], pts.at(-1)) < 60 ? 'Dibujada por ti' : 'Dibujada por ti, termina en otro punto', pts, dist: Math.round(sum(s.legs, x => x.dist)), gain: Math.round(sum(s.legs, x => x.gain)) }; S.db.routes.unshift(r); S.db.fav.unshift(r.id); S.sel = r.id; save(); close(); toast('Ruta guardada'); },
+  drawSave() { const s = top(), pts = s.legs.flatMap((x, i) => i ? x.pts.slice(1) : x.pts), r = { id: 'r' + uid(), own: true, name: (s.name || '').trim() || 'Mi ruta', about: GEO.hyp(pts[0], pts.at(-1)) < 60 ? 'Dibujada por ti' : 'Dibujada por ti, termina en otro punto', pts, dist: Math.round(sum(s.legs, x => x.dist)), gain: Math.round(sum(s.legs, x => x.gain)), mix: s.legs.reduce((m, x) => m.map((v, i) => v + (x.mix?.[i] || 0)), [0, 0, 0, 0, 0]) }; setTimeout(() => inspect(routeOf(r.id)), 600); S.db.routes.unshift(r); S.db.fav.unshift(r.id); S.sel = r.id; save(); close(); toast('Ruta guardada'); },
   gpsFix() { if (S.gpsErr === 'denied' && PHONE.native) PHONE.settings(); startGps(); render(); },
   delRoute(v) { const r = S.db.routes.find(x => x.id === v); S.db.routes = S.db.routes.filter(x => x.id !== v); S.db.fav = S.db.fav.filter(x => x !== v); save(); close(); toast('Ruta eliminada', () => { S.db.routes.unshift(r); save(); }); },
   shoe(v) { const x = S.db.shoes.find(q => q.id === v); open('shoe', x ? clone(x) : { name: '', base: 0, max: 700 }); },
@@ -486,7 +534,7 @@ async function start(d) {
   try { const t = localStorage.getItem(STORE); if (!t || !read(t)) { const b = await PHONE.restore(STORE); if (b) read(b); } } catch { }
   CLOUD.init(S.db.auth, a => { S.db.auth = a; save(); });
   const h = location.hash.slice(1); if (VIEWS[h]) S.tab = h;
-  render(); lens(); sync();
+  render(); lens(); sync(); VOICE.load(S.db.set.vox);
   try { const L = JSON.parse(localStorage.getItem(STORE + '-live')); if (L?.track?.length > 1 && P()) { S.live = { ...L, state: 'pause', lock: false, flash: null, a: null, k: null }; render(); drawLive(); startGps(true); run(); toast('Recuperamos la carrera que tenías en curso'); } } catch { }
   $('#splash').classList.add('bye'); setTimeout(() => $('#splash').remove(), 600);
 }
