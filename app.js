@@ -103,7 +103,7 @@ const open = (t, st = {}) => { S.sheets.push({ t, k: uid(), ...st }); render(); 
 function close(n = 1) { const l = S.sheets.filter(s => !s.out).slice(-n); if (!l.length) return; l.forEach(s => { s.out = true; SHEETS[s.t].bye?.(s); if (s.t === 'save' && !s.ok) toast('La carrera no se guardó', () => open('save', { r: s.r })); }); render(); setTimeout(() => { S.sheets = S.sheets.filter(s => !l.includes(s)); render(); }, 340); }
 const top = () => S.sheets.filter(s => !s.out).at(-1);
 let undoFn = null;
-function toast(msg, undo) { const t = $('#toast'); undoFn = undo || null; t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button data-a="undo">Deshacer</button>' : ''}`; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), undo ? 5500 : 3200); }
+function toast(msg, undo, label = 'Deshacer') { const t = $('#toast'); undoFn = undo || null; t.innerHTML = `<span>${esc(msg)}</span>${undo ? `<button data-a="undo">${label}</button>` : ''}`; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), undo ? 5500 : 3200); }
 
 /* ───────── Piezas ───────── */
 const ring = (r, v, c) => { const L = 2 * Math.PI * r, p = clamp(v || 0, 0, 1); return `<circle class="t" cx="100" cy="100" r="${r}" stroke="${c}"/><circle class="r" cx="100" cy="100" r="${r}" stroke="${c}" stroke-dasharray="${L}" stroke-dashoffset="${L * (1 - p)}" style="opacity:${p ? 1 : 0}"/>`; };
@@ -328,7 +328,7 @@ const SHEETS = {
   shoe: { title: s => s.id ? 'Editar tenis' : 'Agregar tenis', body: s => `${field('Nombre', 'name', s.name, 'maxlength="30" placeholder="Ej. Los rojos"')}<div class="two">${field('Kilómetros que ya tienen', 'base', s.base, 'inputmode="decimal"')}${field('Cambiarlos a los (km)', 'max', s.max, 'inputmode="numeric"')}</div><button class="btn p w" data-a="saveShoe">Guardar</button>${s.id && S.db.shoes.length > 1 ? `<button class="btn red w" data-a="delShoe">${icon('trash')}Eliminar</button>` : ''}` },
   profile: { title: () => 'Perfil', body: s => { const p = P(); s.e ||= { name: p.name, weight: p.weight, goal: p.goal }; return `<div class="card center">${ava(p)}<h2>${esc(p.name)}</h2><small>${nf(mine().length)} carreras · ${km(tot(mine()).dist, 0)} km</small></div><section class="card col">${field('Nombre', 'e.name', s.e.name, 'maxlength="24"')}<div class="two">${field('Peso (kg)', 'e.weight', s.e.weight, 'inputmode="decimal"')}${field('Meta semanal (km)', 'e.goal', s.e.goal, 'inputmode="numeric"')}</div><button class="btn p w" data-a="saveProf">Guardar cambios</button></section>
     <section class="card"><div class="rows">${[['voice', 'voice', 'Voz en cada kilómetro', '#2f8fff'], ['auto', 'pause', 'Pausa automática', '#10b3a3'], ['north', 'compass', 'Mapa siempre hacia el norte', '#7a7aff']].map(([k, i, n, c]) => `<div><span class="tile" style="--c:${c}">${icon(i)}</span><span class="g">${n}</span>${sw(k, S.db.set[k], n)}</div>`).join('')}<div style="flex-wrap:wrap"><span class="g" style="flex:1 1 100%"><span>Quién te habla</span><small>Voces grabadas en español latino</small></span>${seg('vox', S.db.set.vox, [['dora', 'Dora'], ['alex', 'Álex'], ['sistema', 'Del celular']], 'vox')}<button class="btn w" data-a="voxTry">${icon('play')}Escuchar</button></div><div><span class="tile">${icon('gym')}</span><span class="g"><span>Enviar carreras a Gymbros</span><small>Lo conectamos en la siguiente etapa</small></span></div></div></section>
-    <section class="card col"><small>Tu color</small><div style="display:flex;gap:10px;flex-wrap:wrap">${COLORS.map(c => `<button class="ava" style="--c:${c}" data-a="color" data-v="${c}" aria-label="Color" aria-pressed="${p.color === c}">${p.color === c ? icon('check') : ''}</button>`).join('')}</div></section><button class="btn red w" data-a="wipe">${s.sure ? 'Toca otra vez para borrar todo' : 'Borrar mis datos'}</button><p class="s">${SOC() ? 'Tus carreras se guardan en este celular; tus amigos solo reciben lo que compartes.' : 'Tus carreras se guardan solo en este celular.'} Los mapas se descargan de OpenFreeMap y las rutas y su seguridad se consultan en BRouter y Overpass: esos servicios reciben la zona que consultas, no tus carreras.</p>`; } }
+    <section class="card col"><small>Tu color</small><div style="display:flex;gap:10px;flex-wrap:wrap">${COLORS.map(c => `<button class="ava" style="--c:${c}" data-a="color" data-v="${c}" aria-label="Color" aria-pressed="${p.color === c}">${p.color === c ? icon('check') : ''}</button>`).join('')}</div></section><button class="btn red w" data-a="wipe">${s.sure ? 'Toca otra vez para borrar todo' : 'Borrar mis datos'}</button><p class="s">${SOC() ? 'Tus carreras se guardan en este celular; tus amigos solo reciben lo que compartes.' : 'Tus carreras se guardan solo en este celular.'} Los mapas y las calles se descargan de OpenFreeMap y OpenStreetMap, y la altura, de Valhalla: esos servicios reciben la zona o la ruta que consultas, no tus carreras.</p>${UPDATE.label ? `<p class="s" style="text-align:center">${UPDATE.label}</p>` : ''}`; } }
 };
 
 /* ───────── Carrera en vivo ───────── */
@@ -541,7 +541,7 @@ document.addEventListener('pointermove', e => { if (drag) { drag.el.style.transi
 const endDrag = e => { if (!drag) return; const { el, y, t } = drag, d = e.clientY - y; drag = null; el.style.transition = ''; if (e.type === 'pointerup' && (d > 130 || d / (e.timeStamp - t) > .6 && d > 30)) return close(); el.style.transition = 'transform .4s cubic-bezier(.32,.72,0,1)'; el.style.transform = ''; };
 document.addEventListener('pointerup', endDrag); document.addEventListener('pointercancel', endDrag);
 addEventListener('hashchange', () => { const h = location.hash.slice(1); if (P() && VIEWS[h] && h !== S.tab) { S.tab = h; render(); } });
-document.addEventListener('visibilitychange', () => { if (document.hidden) keepLive(); else { cache = null; render(); if (S.live) { awake(true); drawLive(); } else sync(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) keepLive(); else { cache = null; render(); if (S.live) { awake(true); drawLive(); } else { sync(); UPDATE.check(tellUpdate); } } });
 
 /* Refracción del cristal en el borde de la barra (Chromium; en Safari queda el desenfoque) */
 function lens() {
@@ -560,7 +560,9 @@ async function start(d) {
   const h = location.hash.slice(1); if (VIEWS[h]) S.tab = h;
   render(); lens(); sync(); VOICE.load(S.db.set.vox);
   try { const L = JSON.parse(localStorage.getItem(STORE + '-live')); if (L?.track?.length > 1 && P()) { S.live = { ...L, state: 'pause', lock: false, flash: null, a: null, k: null }; render(); drawLive(); startGps(true); run(); toast('Recuperamos la carrera que tenías en curso'); } } catch { }
-  $('#splash').classList.add('bye'); setTimeout(() => $('#splash').remove(), 600);
+  $('#splash').classList.add('bye'); setTimeout(() => $('#splash').remove(), 600); UPDATE.alive(); setTimeout(() => UPDATE.check(tellUpdate), 6000);
 }
-start();
+const tellUpdate = x => x === 'apk' ? toast('Hay una versión que necesita el APK nuevo. Pídeselo a quien te pasó la app.') : S.live ? 0 : toast('Hay una versión nueva', () => UPDATE.now(), 'Actualizar');
+let pending = false; try { pending = !!localStorage.getItem(STORE + '-live'); } catch { }
+UPDATE.boot(pending).then(start); // con una carrera a medias, primero la carrera
 }
