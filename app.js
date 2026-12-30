@@ -305,8 +305,9 @@ const SHEETS = {
     ${gs.map(g => `<button class="card rowb" data-a="seg" data-v="${g.id}"><span class="tile" style="--c:var(--gold)">${icon('trophy')}</span><span class="g"><b>${g.name}</b><small>Tramo cronometrado de ${nf(g.b - g.a)} m</small></span>${icon('right')}</button>`).join('')}
     ${l.length ? `<section class="card"><h3>Tus tiempos aquí</h3><div class="rows">${l.slice(0, 3).map((x, i) => `<button data-a="act" data-v="${x.id}"><b class="num" style="width:18px">${i + 1}</b><span class="g"><span>${dayName(key(new Date(x.start)))}</span><small>${pace(paceOf(x))} /km</small></span><span class="v num">${clock(x.time)}</span></button>`).join('')}</div></section>` : ''}
     <div class="btns"><button class="btn" data-a="fav" data-v="${r.id}" aria-pressed="${fav}">${icon(fav ? 'check' : 'star')}${fav ? 'Guardada' : 'Guardar'}</button><button class="btn p" data-a="runRoute" data-v="${r.id}">${icon('run')}Correrla</button></div>${r.own ? `<button class="btn red w" data-a="delRoute" data-v="${r.id}">${icon('trash')}Eliminar ruta</button>` : ''}`; } },
-  maker: { full: 1, title: () => 'Dibujar ruta', bye: s => { s.gl?.end(); s.gl = null; }, body: s => { const D = s.legs.reduce((t, x) => t + x.dist, 0), G = s.legs.reduce((t, x) => t + x.gain, 0); return `<div class="rmap tall"><div id="draw" data-keep></div><span class="glass over"><span class="g"><b class="num">${km(D)} km</b><small>${s.busy ? 'Buscando el camino' : s.legs.length ? `${nf(G)} m de subida · ${clock(D / 1000 * myPace())}` : 'Toca el mapa para trazar por las calles'}</small></span></span></div>
-    <div class="btns"><button class="btn" data-a="drawUndo" ${s.legs.length && !s.busy ? '' : 'disabled'}>${icon('undo')}Deshacer</button><button class="btn" data-a="drawLoop" ${s.legs.length && !s.busy ? '' : 'disabled'}>${icon('route')}Volver al inicio</button></div>${field('Nombre', 'name', s.name || '', 'maxlength="36" placeholder="Ej. La de los domingos"')}<button class="btn p w" data-a="drawSave" ${D < 300 || s.busy ? 'disabled' : ''}>Guardar ruta</button><small class="osm">Mapa: OpenFreeMap © OpenMapTiles, datos de © OpenStreetMap</small>`; } },
+  maker: { full: 1, title: () => 'Dibujar ruta', bye: s => { s.gl?.end(); s.gl = null; }, body: s => { const D = sum(s.legs, x => x.dist), n = s.legs.length; return `<div class="rmap tall"><div id="draw" data-keep></div><span class="glass over pass"><span class="g"><b class="num">${km(D)} km</b><small>${s.busy ? 'Ajustando a las calles' : !s.gl ? 'Abriendo el mapa' : n ? D < 300 ? 'Sigue: necesita al menos 300 m' : `${clock(D / 1000 * myPace())} a tu ritmo` : 'Dibuja con un dedo, mueve con dos'}</small></span></span></div>
+    ${seg('fit', S.db.set.fit ? 1 : 0, [[0, 'Tal como la dibujo'], [1, 'Por las calles']], 'drawFit')}
+    <div class="btns tri3"><button class="btn" data-a="drawUndo" ${n && !s.busy ? '' : 'disabled'}>${icon('undo')}Deshacer</button><button class="btn" data-a="drawLoop" ${n && !s.busy ? '' : 'disabled'}>${icon('route')}Cerrar</button><button class="btn" data-a="drawClear" ${n && !s.busy ? '' : 'disabled'}>${icon('trash')}Borrar</button></div>${field('Nombre', 'name', s.name || '', 'maxlength="36" placeholder="Ej. La de los domingos"')}<button class="btn p w" data-a="drawSave" ${D < 300 || s.busy ? 'disabled' : ''}>Guardar ruta</button><small class="osm">Mapa: OpenFreeMap © OpenMapTiles, datos de © OpenStreetMap</small>`; } },
   act: { full: 1, title: s => runOf(s.id)?.title || 'Carrera', body: s => {
     const r = runOf(s.id); if (!r) return ''; const T = trackFor(r), el = elevRun(r), v = paces(r), sp = splits(r), lo = Math.min(...sp.map(x => x.t / x.d)), hi = Math.max(...sp.map(x => x.t / x.d)), n = r.track.length - 1, i = clamp(Math.round((s.x ?? 0) / 100 * n), 0, n), p = r.track[i], f = MAP.frame(T, 1.35), w = who(r.who), rt = routeOf(r.route), b = isBest(r), own = r.who === 'me';
     const recs = own ? DISTS.filter(([m]) => record(m).r?.id === r.id) : [], notes = [...r.notes, ...(S.db.notes[r.id] || []).map(x => ['me', x])], gs = SEGMENTS.filter(g => g.route === r.route && n >= g.b / GEO.STEP), t0 = sum(r.track.slice(0, i + 1), q => q[2]);
@@ -462,21 +463,29 @@ const A = {
   async gen() {
     if (S.near === 'load') return; S.near = 'load'; S.nearMsg = 'Buscando tu ubicación'; render(); let n = 0;
     try {
-      const f = await PHONE.once(), at = f.p.slice(0, 2), m = S.len * 1000; S.db.pos = f.p; S.nearMsg = 'Buscando parques, rutas publicadas y vueltas tranquilas. Tarda unos segundos.'; render();
+      const f = await PHONE.once(), at = f.p.slice(0, 2), m = S.len * 1000; S.db.pos = f.p; S.nearMsg = 'Calculando rutas tranquilas por las calles de tu zona'; render();
       S.db.routes = S.db.routes.filter(q => !q.id.startsWith('g') || S.db.fav.includes(q.id) || S.db.runs.some(x => x.route === q.id)); S.sel = null;
-      const add = l => { const have = new Set(near().map(r => r.name)); for (const r of l) { let name = r.name, i = 2; while (have.has(name)) name = `${r.name} ${i++}`; have.add(name); S.db.routes.push({ id: 'g' + uid(), name, about: r.about, own: true, park: r.park, signed: r.signed, pts: r.pts, dist: r.dist, gain: r.gain, mix: r.mix }); n++; } save(); render(); };
-      const R = await Promise.allSettled([ROUTER.published(at, m).then(add), ROUTER.around(at, m).then(add)]); if (!n) throw R[1].reason || new Error('ruta'); buzz(12); scrollTo({ top: 0, behavior: 'smooth' });
+      const add = l => { const have = new Set(near().map(r => r.name)); for (const r of l) { let name = r.name, i = 2; while (have.has(name)) name = `${r.name} ${i++}`; have.add(name); S.db.routes.push({ id: 'g' + uid(), name, about: r.about, own: true, park: r.park, signed: r.signed, pts: r.pts, dist: r.dist, gain: r.gain, mix: r.mix, safe: r.safe }); n++; } save(); render(); };
+      const R = await Promise.allSettled([ROUTER.published(at, m).then(add), ROUTER.around(at, m).then(add)]); if (!n) throw R[1].reason || new Error('ruta'); S.sel = near().filter(r => r.id.startsWith('g') && !S.db.fav.includes(r.id)).sort((a, b) => (b.safe?.score ?? 0) - (a.safe?.score ?? 0))[0]?.id; buzz(12); scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) { toast(e === 'denied' ? 'Permite la ubicación para buscar rutas' : e === 'error' || e === 'none' ? 'No pude ubicarte. Prueba al aire libre.' : 'No pude calcular rutas ahora. Revisa tu conexión.'); }
     S.near = ''; render(); if (n) inspectAll(near().filter(r => !r.safe));
   },
   async maker() {
-    open('maker', { legs: [], start: null }); const s = top(); let at = S.db.pos;
-    try { const f = await PHONE.once(); at = S.db.pos = f.p; } catch { if (!at) { close(); return toast('Necesito tu ubicación para abrir el mapa'); } }
-    if (s.out) return; s.start = at.slice(0, 2);
-    try { const g = await MAP.live($('#draw'), { center: s.start, zoom: 14.5, tap: q => addLeg(s, q) }); if (s.out) return g.end(); s.gl = g; } catch { toast('No se pudo cargar el mapa. Revisa tu conexión.'); }
+    open('maker', { legs: [], start: null, n: 0 }); const s = top(), had = S.db.pos, fix = PHONE.once().then(f => S.db.pos = f.p).catch(() => null); // abre ya en el último sitio conocido y se corrige al ubicarte
+    const at = had || await fix; if (s.out) return; if (!at) { close(); return toast('Necesito tu ubicación para abrir el mapa'); } s.start = at.slice(0, 2);
+    try {
+      const g = await MAP.live($('#draw'), { center: s.start, zoom: 15, pen: { ready: () => !s.busy, move: P => showLegs(s, P), end: (P, tap, m) => stroke(s, P, tap, m) } }); if (s.out) return g.end(); s.gl = g; render();
+      if (had) fix.then(p => { if (p && !s.out && s.gl && !s.legs.length && GEO.hyp(p, s.start) > 30) { s.start = p.slice(0, 2); s.gl.follow(s.start, 0, true, true); } });
+    } catch { toast('No se pudo cargar el mapa. Revisa tu conexión.'); }
   },
-  drawUndo() { const s = top(); s.legs.pop(); showLegs(s); render(); }, drawLoop() { const s = top(); addLeg(s, s.start); },
-  drawSave() { const s = top(), pts = s.legs.flatMap((x, i) => i ? x.pts.slice(1) : x.pts), r = { id: 'r' + uid(), own: true, name: (s.name || '').trim() || 'Mi ruta', about: GEO.hyp(pts[0], pts.at(-1)) < 60 ? 'Dibujada por ti' : 'Dibujada por ti, termina en otro punto', pts, dist: Math.round(sum(s.legs, x => x.dist)), gain: Math.round(sum(s.legs, x => x.gain)), mix: s.legs.reduce((m, x) => m.map((v, i) => v + (x.mix?.[i] || 0)), [0, 0, 0, 0, 0]) }; setTimeout(() => inspect(routeOf(r.id)), 600); S.db.routes.unshift(r); S.db.fav.unshift(r.id); S.sel = r.id; save(); close(); toast('Ruta guardada'); },
+  drawUndo() { const s = top(); s.legs.pop(); showLegs(s); render(); }, drawClear() { const s = top(), l = s.legs; s.legs = []; showLegs(s); render(); toast('Trazo borrado', () => { if (!s.out) { s.legs = l; showLegs(s); render(); } }); },
+  drawLoop() { const s = top(), a = s.legs[0].raw[0], b = s.legs.at(-1).raw.at(-1); if (GEO.hyp(a, b) < 5) return toast('Ya está cerrada'); addLeg(s, [b, a]); },
+  async drawFit(v) { const s = top(); if (s.busy) return; S.db.set.fit = +v === 1; save(); await shape(s, s.legs); },
+  async drawSave() {
+    const s = top(); if (s.busy) return; s.busy = true; render(); const pts = s.legs.flatMap((x, i) => (i ? x.pts.slice(1) : x.pts).map(p => [...p])), mix = s.legs.every(x => x.mix) ? s.legs.reduce((m, x) => m.map((v, i) => v + x.mix[i]), [0, 0, 0, 0, 0]) : null;
+    const r = { id: 'r' + uid(), own: true, name: (s.name || '').trim() || 'Mi ruta', about: GEO.hyp(pts[0], pts.at(-1)) < 60 ? 'Dibujada por ti' : 'Dibujada por ti, termina en otro punto', pts, dist: Math.round(sum(s.legs, x => x.dist)), gain: 0, mix };
+    await ROUTER.climb([r]); if (s.out) return; S.db.routes.unshift(r); S.db.fav.unshift(r.id); S.sel = r.id; save(); close(); toast('Ruta guardada'); setTimeout(() => inspect(routeOf(r.id)), 400);
+  },
   gpsFix() { if (S.gpsErr === 'denied' && PHONE.native) PHONE.settings(); startGps(); render(); },
   delRoute(v) { const r = S.db.routes.find(x => x.id === v); S.db.routes = S.db.routes.filter(x => x.id !== v); S.db.fav = S.db.fav.filter(x => x !== v); save(); close(); toast('Ruta eliminada', () => { S.db.routes.unshift(r); save(); }); },
   shoe(v) { const x = S.db.shoes.find(q => q.id === v); open('shoe', x ? clone(x) : { name: '', base: 0, max: 700 }); },
@@ -487,11 +496,18 @@ const A = {
   wipe() { const s = top(); if (!s.sure) { s.sure = true; return render(); } const q = SOC(); if (q) { for (const r of S.db.runs) if (r.pub) CLOUD.del('posts/' + postId(r)).catch(() => { }); for (const f of q.friends) CLOUD.del('friends/' + pairOf(q.uid, f.uid)).catch(() => { }); CLOUD.del('codes/' + q.code).catch(() => { }); CLOUD.del('users/' + q.uid).catch(() => { }); } S.db = blank(); S.ob = null; S.sheets = []; save(); cache = null; render(); },
   ob(v) { const o = S.ob; if (+v > 0 && o.step === 1 && !o.name.trim()) return; if (+v > 0 && o.step === 2) { S.db.prof = { name: o.name.trim(), weight: o.weight, goal: o.goal, color: COLORS[0] }; S.ob = null; save(); } else o.step = clamp(o.step + +v, 0, 2); scrollTo(0, 0); render(); }
 };
-const showLegs = s => s.gl?.put('trail', s.legs.flatMap(x => x.pts));
-async function addLeg(s, q) {
-  if (s.busy) return; const a = s.legs.length ? s.legs.at(-1).pts.at(-1) : s.start; if (GEO.hyp(a, q) < 15) return; s.busy = true; buzz(8); render();
-  try { s.legs.push(await ROUTER.path([a, q])); } catch { toast('No encontré un camino hasta ahí. Prueba otro punto.'); }
-  s.busy = false; if (!s.out) { showLegs(s); render(); }
+/* Dibujar: cada trazo guarda por dónde pasó el dedo (raw) y la línea que queda (pts) */
+const showLegs = (s, P) => s.gl?.put('trail', [...s.legs.flatMap(x => x.pts), ...(P || [])]);
+function stroke(s, P, tap, mpp) { // mpp: metros por píxel, para que la tolerancia sea la misma con cualquier zoom
+  if (s.out) return; const end = s.legs.at(-1)?.raw.at(-1);
+  if (tap) { if (!end) { showLegs(s); return toast('Desliza el dedo por donde quieres correr'); } if (GEO.hyp(end, P[0]) < 8) return showLegs(s); return addLeg(s, [end, P[0]]); }
+  const T = GEO.tidy(P, mpp * 1.3); addLeg(s, end ? GEO.hyp(end, T[0]) < mpp * 40 ? [end, ...T.slice(1)] : [end, ...T] : T); // sigue donde quedó el trazo anterior
+}
+async function addLeg(s, raw) { if (s.busy) return; const x = { raw }; s.legs.push(x); buzz(8); await shape(s, [x]); }
+async function shape(s, l) {
+  const plain = x => Object.assign(x, { pts: x.raw.map(p => [p[0], p[1], null]), dist: GEO.length(x.raw), mix: null }); l.forEach(plain); showLegs(s);
+  if (S.db.set.fit && l.length) { s.busy = true; render(); let bad = 0; for (const x of l) { try { const f = await ROUTER.fit(x.raw); if (f) Object.assign(x, f); else bad++; } catch { bad++; } } s.busy = false; if (bad && !s.out) toast('No pude ajustar ese trazo a las calles. Queda como lo dibujaste.'); }
+  if (!s.out) { showLegs(s); render(); }
 }
 function setPath(p, v) { const o = p.split('.'), l = o.pop(); let t = P() ? top() : S.ob; for (const k of o) t = t[k]; t[l] = v; }
 
@@ -512,6 +528,14 @@ document.addEventListener('keydown', e => {
 });
 document.addEventListener('input', e => { const t = e.target, d = t.dataset; if (!d.m) return; setPath(d.m, t.type === 'range' ? +t.value : t.value); if ('r' in d) render(); if (!P() && d.m === 'name') $('#obNext').disabled = !t.value.trim(); });
 let drag = null;
+// Sin zoom de la página ni arrastre lateral. Los mapas sí se acercan con dos dedos.
+for (const n of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(n, e => e.preventDefault(), { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', e => {
+  if (!e.cancelable) return; if (e.touches.length > 1) return e.preventDefault();
+  const t = e.target; if (t.closest?.('.scroll, input, textarea')) return;
+  const s = t.closest?.('.sheet'); if (t.closest?.('#nav, #live, #draw') || (top() ? !s || s.scrollHeight <= s.clientHeight + 1 : document.documentElement.scrollHeight <= innerHeight + 1)) e.preventDefault();
+}, { passive: false });
 document.addEventListener('pointerdown', e => { const b = e.target.closest?.('.bar0'); if (b && !e.target.closest('button') && innerWidth < 760) { drag = { y: e.clientY, t: e.timeStamp, el: b.parentElement }; b.setPointerCapture(e.pointerId); } });
 document.addEventListener('pointermove', e => { if (drag) { drag.el.style.transition = 'none'; drag.el.style.transform = `translateY(${Math.max(0, e.clientY - drag.y)}px)`; } });
 const endDrag = e => { if (!drag) return; const { el, y, t } = drag, d = e.clientY - y; drag = null; el.style.transition = ''; if (e.type === 'pointerup' && (d > 130 || d / (e.timeStamp - t) > .6 && d > 30)) return close(); el.style.transition = 'transform .4s cubic-bezier(.32,.72,0,1)'; el.style.transform = ''; };

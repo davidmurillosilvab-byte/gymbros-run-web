@@ -18,7 +18,7 @@ const PHONE = (() => {
     id = navigator.geolocation.watchPosition(l => cb({ p: [l.coords.longitude, l.coords.latitude], acc: l.coords.accuracy, alt: l.coords.altitude, t: l.timestamp }), e => { if (e.code !== 3) fail(e.code === 1 ? 'denied' : 'error'); }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 });
     return () => navigator.geolocation.clearWatch(id);
   }
-  const once = () => new Promise((ok, no) => { let best, stop; const end = () => { clearTimeout(t); stop?.(); best ? ok(best) : no('error'); }, t = setTimeout(end, 9000); stop = watch(f => { if (!best || f.acc < best.acc) best = f; if (f.acc < 40) setTimeout(end); }, e => { clearTimeout(t); setTimeout(() => stop?.()); no(e); }); });
+  const once = () => new Promise((ok, no) => { let best, stop; const end = () => { clearTimeout(t); clearTimeout(soon); stop?.(); best ? ok(best) : no('error'); }, t = setTimeout(end, 9000), soon = setTimeout(() => { if (best?.acc < 150) end(); else soon2 = true; }, 2500); let soon2 = false; stop = watch(f => { if (!best || f.acc < best.acc) best = f; if (f.acc < 40 || soon2 && f.acc < 150) setTimeout(end); }, e => { clearTimeout(t); clearTimeout(soon); setTimeout(() => stop?.()); no(e); }); });
   const askNotify = async () => { try { await NOTE?.requestPermissions(); } catch { } };
   const settings = () => native ? BG.openSettings() : null;
   function say(text) {

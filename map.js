@@ -14,7 +14,13 @@ const GEO = (() => {
   function gain(E, th = 3) { // subida acumulada, ignora el temblor de la altura
     const v = smooth(E.filter(x => x != null)); let low = v[0], g = 0; for (const e of v) { if (e < low) low = e; else if (e - low >= th) { g += e - low; low = e; } } return Math.round(g || 0);
   }
-  return { STEP, hyp, bearing, length, move, sample, smooth, gain };
+  // Quita el temblor del dedo sin mover el trazo de sitio: promedio corto y luego solo los puntos que hacen falta
+  function tidy(P, tol) {
+    if (P.length < 3) return P.map(p => [p[0], p[1], null]); const Q = P.map((p, i) => i && i < P.length - 1 ? [(P[i - 1][0] + p[0] * 2 + P[i + 1][0]) / 4, (P[i - 1][1] + p[1] * 2 + P[i + 1][1]) / 4] : [p[0], p[1]]), keep = new Uint8Array(Q.length), st = [[0, Q.length - 1]], kx = Math.cos(P[0][1] * RAD) * RAD * R, ky = RAD * R; keep[0] = keep[Q.length - 1] = 1;
+    while (st.length) { const [a, b] = st.pop(), dx = (Q[b][0] - Q[a][0]) * kx, dy = (Q[b][1] - Q[a][1]) * ky, l = dx * dx + dy * dy; let m = 0, k = -1; for (let i = a + 1; i < b; i++) { const x = (Q[i][0] - Q[a][0]) * kx, y = (Q[i][1] - Q[a][1]) * ky, t = l ? Math.max(0, Math.min(1, (x * dx + y * dy) / l)) : 0, d = Math.hypot(x - dx * t, y - dy * t); if (d > m) { m = d; k = i; } } if (m > tol) { keep[k] = 1; st.push([a, k], [k, b]); } }
+    return Q.filter((_, i) => keep[i]).map(p => [+p[0].toFixed(6), +p[1].toFixed(6), null]);
+  }
+  return { STEP, tidy, hyp, bearing, length, move, sample, smooth, gain };
 })();
 
 const MAP = (() => {
@@ -89,9 +95,21 @@ const MAP = (() => {
   }
   const here = p => [[p, 'me0', .045], [p, 'me', .02]];
 
+  /* Lápiz: un dedo dibuja, dos dedos mueven y acercan el mapa */
+  function pen(el, m, cb) {
+    const down = new Map(); let P = null, last = null, raf = 0; m.touchZoomRotate.disableRotation(); m.doubleClickZoom.disable();
+    const at = e => { const b = el.getBoundingClientRect(); return [(e.clientX - b.left) * el.clientWidth / b.width, (e.clientY - b.top) * el.clientHeight / b.height]; }, geo = q => { const l = m.unproject(q); return [+l.lng.toFixed(6), +l.lat.toFixed(6)]; };
+    const show = () => { raf = 0; if (P) cb.move(P); }, drop = () => { P = null; cb.move(null); };
+    el.addEventListener('mousedown', e => e.stopPropagation(), true); // con ratón también se dibuja en vez de arrastrar el mapa
+    el.addEventListener('pointerdown', e => { if (e.button) return; down.set(e.pointerId, 1); if (down.size > 1) return drop(); if (!cb.ready()) return; try { el.setPointerCapture(e.pointerId); } catch { } last = at(e); P = [geo(last)]; P.px = 0; });
+    el.addEventListener('pointermove', e => { if (!P || !down.has(e.pointerId)) return; for (const x of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) { const q = at(x), d = Math.hypot(q[0] - last[0], q[1] - last[1]); if (d < 4) continue; P.px += d; last = q; P.push(geo(q)); } raf ||= requestAnimationFrame(show); });
+    const up = e => { if (!down.delete(e.pointerId) || !P) return; const Q = P, one = (512 * 2 ** m.getZoom()) / (40075016 * Math.cos(Q[0][1] * Math.PI / 180)); P = null; if (e.type === 'pointercancel' && Q.px < 30) return cb.move(null); cb.end(Q, Q.px < 8, 1 / one); };
+    el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+  }
+
   /* Mapa vivo: seguir la carrera o dibujar una ruta */
   async function live(el, o) {
-    const gl = await load(), m = new gl.Map({ container: el, style: style(dark()), center: o.center, zoom: o.zoom || 16, pitch: o.pitch || 0, bearing: o.bearing || 0, attributionControl: false, dragRotate: false, pitchWithRotate: false }); let ok = false, risks = null; const wait = {};
+    const gl = await load(), m = new gl.Map({ container: el, style: style(dark()), center: o.center, zoom: o.zoom || 16, pitch: o.pitch || 0, bearing: o.bearing || 0, attributionControl: false, dragRotate: false, pitchWithRotate: false, cooperativeGestures: !!o.pen }); let ok = false, risks = null; const wait = {};
     const warn = (l, x) => { risks = [l, x]; if (!ok) return; m.getSource('risk').setData({ type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: l.map(g => g.map(p => [p[0], p[1]])) } }); m.getSource('cross').setData({ type: 'FeatureCollection', features: x.map(c => ({ type: 'Feature', properties: { c: c.st === 'sin' ? '#e0333c' : '#f0a500' }, geometry: { type: 'Point', coordinates: c.p } })) }); };
     const put = (id, P) => { wait[id] = P; if (ok) m.getSource(id).setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: P.length > 1 ? P.map(p => [p[0], p[1]]) : [] } }); };
     m.on('load', () => {
@@ -100,7 +118,7 @@ const MAP = (() => {
       add('plan', 'plan', dark() ? '#86a9e6' : '#4b6fae', 6, .55); add('risk', 'risk', '#e0333c', 7, .9); add('t0', 'trail', dark() ? '#0b0b0c' : '#fff', 10); add('t1', 'trail', '#fb4d0c', 6); m.addLayer({ id: 'cross', type: 'circle', source: 'cross', paint: { 'circle-radius': 7, 'circle-color': ['get', 'c'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } }); ok = true; for (const k in wait) put(k, wait[k]); if (risks) warn(...risks);
     });
     const el2 = document.createElement('div'); el2.className = 'gldot'; el2.innerHTML = '<svg viewBox="-18 -18 36 36"><circle class="me0" r="17"/><path class="arrow" d="M0-11 8 9 0 5-8 9z"/></svg>'; const mark = new gl.Marker({ element: el2, rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(o.center).addTo(m);
-    const M2 = new Map(); let free = 0; m.on('dragstart', () => { free = Date.now() + 9000; }); if (o.tap) m.on('click', e => o.tap([+e.lngLat.lng.toFixed(6), +e.lngLat.lat.toFixed(6)]));
+    const M2 = new Map(); let free = 0; m.on('dragstart', () => { free = Date.now() + 9000; }); if (o.pen) pen(el, m, o.pen);
     return { map: m, put, warn, follow(p, h, north, fast) { mark.setLngLat(p).setRotation(h); if (Date.now() < free) return; m.easeTo({ center: p, bearing: north ? 0 : h, duration: fast ? 0 : 950, easing: t => t }); },
       mates(l) { for (const [k, x] of M2) if (!l.some(q => q.id === k)) { x.remove(); M2.delete(k); } for (const q of l) { let x = M2.get(q.id); if (!x) { const d = document.createElement('div'); d.className = 'matedot'; d.textContent = (q.name || '?').trim()[0].toUpperCase(); d.style.background = /^#[0-9a-f]{6}$/i.test(q.color) ? q.color : '#2f8fff'; x = new gl.Marker({ element: d }).setLngLat(q.p).addTo(m); M2.set(q.id, x); } x.setLngLat(q.p); } },
       end() { m.remove(); } };
